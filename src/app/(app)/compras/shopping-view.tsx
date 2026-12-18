@@ -247,7 +247,7 @@ export function ShoppingView(props: {
                     >
                       <CheckCircle checked={it.checked} />
                       <span className={`flex min-w-0 flex-1 flex-col ${it.checked ? "opacity-50" : ""}`}>
-                        <span className={`text-[15px] font-semibold ${it.checked ? "line-through" : ""}`}>{it.name}</span>
+                        <span className={`text-[15px] font-semibold ${it.checked ? "line-through" : ""}`}>{it.name}{it.amount && <span className="ml-2 text-[13px] font-medium text-muted">{it.amount}</span>}</span>
                         {it.recipes.length > 0 && <span className="truncate text-xs text-muted">{it.recipes.join(", ")}</span>}
                       </span>
                       <RecipeCountBadge count={it.recipeCount} checked={it.checked} />
@@ -313,7 +313,7 @@ export function ShoppingView(props: {
             {state.list.atHome.map((p, idx) => (
               <div key={p.key} className={`flex min-h-[52px] items-center gap-2.5 py-1 pl-2 pr-1 ${idx ? "border-t border-green-800/10" : ""}`}>
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="text-sm font-bold">{p.name}</span>
+                  <span className="text-sm font-bold">{p.name}{p.amount && <span className="ml-2 text-xs font-medium text-muted">{p.amount}</span>}</span>
                   {p.recipes.length > 0 && <span className="truncate text-xs text-muted">{p.recipes.join(", ")}</span>}
                 </span>
                 <RecipeCountBadge count={p.recipeCount} />

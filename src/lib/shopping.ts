@@ -1,12 +1,13 @@
 import { HOUSEHOLD_AT_HOME_CATEGORY, sectionDot, sectionFromCategory } from "./sections";
 import type { HouseholdItem, PlanMap, Recipe } from "./types";
-import { normalizeKey } from "./units";
+import { fmtAmount, UNITS, normalizeKey } from "./units";
 
 type ShoppingProduct = {
   key: string;
   name: string;
   recipes: string[];
   recipeCount: number;
+  amount?: string;
   manualId?: number;
 };
 
@@ -28,11 +29,14 @@ type Acc = {
   nameKey: string;
   section: string;
   recipes: string[];
+  amounts: Map<string, number>;
+  legacyKeys: Set<string>;
+  incomplete: boolean;
 };
 
 /**
  * Agrupa los ingredientes del plan y los productos manuales según el orden del súper.
- * Conserva las claves por unidad para reconocer las marcas guardadas.
+ * Unifica por nombre y suma cantidades compatibles, conservando las marcas guardadas.
  */
 export function buildShoppingList(input: {
   plan: PlanMap;
@@ -45,8 +49,6 @@ export function buildShoppingList(input: {
   const { plan, recipesById, pantry, sectionOrder, checks } = input;
   const acc = new Map<string, Acc>();
   const recipeIdsByIngredient = new Map<string, Set<number>>();
-  const withoutQty: { ing: Recipe["ings"][number]; recipe: Recipe }[] = [];
-
   for (const slot of Object.values(plan)) {
     const recipe = recipesById.get(slot.recipeId);
     if (!recipe) continue;
@@ -55,35 +57,33 @@ export function buildShoppingList(input: {
       const recipeIds = recipeIdsByIngredient.get(nameKey) ?? new Set<number>();
       recipeIds.add(recipe.id);
       recipeIdsByIngredient.set(nameKey, recipeIds);
-      if (ing.qty == null || !ing.unit) {
-        withoutQty.push({ ing, recipe });
+      const legacyKey = `${nameKey}|${ing.qty != null && ing.unit ? ing.unit : "?"}`;
+      let a = acc.get(nameKey);
+      if (!a) {
+        a = { key: legacyKey, name: ing.name, nameKey, section: ing.section,
+          recipes: [], amounts: new Map(), legacyKeys: new Set(), incomplete: false };
+        acc.set(nameKey, a);
+      }
+      a.legacyKeys.add(legacyKey);
+      if (!a.recipes.includes(recipe.name)) a.recipes.push(recipe.name);
+      // Las sobras no requieren una segunda compra.
+      if (slot.leftover) continue;
+      if (ing.qty == null) {
+        a.incomplete = true;
         continue;
       }
-      const key = `${nameKey}|${ing.unit}`;
-      let a = acc.get(key);
-      if (!a) {
-        a = { key, name: ing.name, nameKey, section: ing.section, recipes: [] };
-        acc.set(key, a);
-      }
-      if (!a.recipes.includes(recipe.name)) a.recipes.push(recipe.name);
+      let unit = UNITS[ing.unit?.toLowerCase() ?? ""] ?? ing.unit ?? "u";
+      let qty = ing.qty;
+      if (unit === "kg") { unit = "g"; qty *= 1000; }
+      if (unit === "l") { unit = "ml"; qty *= 1000; }
+      a.amounts.set(unit, (a.amounts.get(unit) ?? 0) + qty);
     }
-  }
-
-  // Los ingredientes sin cantidad se suman al mismo producto si ya existe con cantidad.
-  for (const { ing, recipe } of withoutQty) {
-    const nameKey = normalizeKey(ing.name);
-    let target = [...acc.values()].find((a) => a.nameKey === nameKey);
-    if (!target) {
-      const key = `${nameKey}|?`;
-      target = { key, name: ing.name, nameKey, section: ing.section, recipes: [] };
-      acc.set(key, target);
-    }
-    if (!target.recipes.includes(recipe.name)) target.recipes.push(recipe.name);
   }
 
   const ingredientProduct = (a: Acc): ShoppingProduct => ({
     key: a.key,
     name: a.name,
+    amount: [...a.amounts].map(([unit, qty]) => fmtAmount(qty, unit)).join(" + ") + (a.incomplete ? (a.amounts.size ? " + a gusto" : "A gusto") : ""),
     recipes: a.recipes,
     recipeCount: recipeIdsByIngredient.get(a.nameKey)?.size ?? 0,
   });
@@ -113,7 +113,7 @@ export function buildShoppingList(input: {
     const items: ShoppingItem[] = toBuy
       .filter((a) => a.section === section)
       .map((a) => {
-        const checked = checks.has(a.key);
+        const checked = checks.has(a.key) || [...a.legacyKeys].every((key) => checks.has(key));
         if (!checked) pending++;
         return { ...ingredientProduct(a), checked };
       });
