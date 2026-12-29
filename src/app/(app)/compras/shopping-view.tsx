@@ -5,6 +5,9 @@ import { CheckCircle } from "@/components/check-circle";
 import { BagIcon, BookIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, DotsIcon, HomeIcon, PlusIcon, SortIcon } from "@/components/icons";
 import { Sheet } from "@/components/sheet";
 import { buzz, useToast } from "@/components/toast";
+import { SearchField } from "@/components/search-field";
+import { useUiStore } from "@/lib/ui-store";
+import { searchText } from "@/lib/search";
 import { WeekTabs } from "@/components/week-tabs";
 import type { AppData } from "@/lib/app-data";
 import { useAppStore, writeAppData } from "@/lib/app-store";
@@ -15,6 +18,7 @@ import type { HouseholdItem } from "@/lib/types";
 import {
   addHouseholdItem,
   removeHouseholdItem,
+  restoreHouseholdItem,
   saveStoreOrder,
   setAtHome,
   setIngredientSection,
@@ -52,6 +56,9 @@ export function ShoppingView(props: {
   const [addingSection, setAddingSection] = useState<string | null>(null);
   const [sectionName, setSectionName] = useState("");
 
+  const query = useUiStore((state) => state.views["/compras"]?.query ?? "");
+  const statusFilter = useUiStore((state) => state.views["/compras"]?.filter ?? "all");
+  const pantryOpen = useUiStore((state) => state.views["/compras"]?.pantryOpen ?? false);
   const state = props;
   const markAtHome = (name: string, atHome: boolean) =>
     optimistic(
@@ -78,19 +85,10 @@ export function ShoppingView(props: {
   async function optimistic(update: (shopping: ShoppingData) => ShoppingData, save: () => Promise<unknown>, message?: string) {
     buzz();
     try {
-      await writeAppData(save, shoppingPatch(update));
+      await writeAppData(save, shoppingPatch(update), undefined, ["shopping"]);
       if (message) toast(message);
     } catch {
       toast("No se pudo guardar. Se revirtió el cambio.", "error");
-    }
-  }
-
-  async function plain(save: () => Promise<unknown>, message: string) {
-    try {
-      await writeAppData(save);
-      toast(message);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : "No se pudo guardar.", "error");
     }
   }
 
@@ -119,6 +117,7 @@ export function ShoppingView(props: {
         () => addHouseholdItem({ name: value, category: selectedCategory }),
         withProduct(product),
         (data, saved) => withProduct(saved.item)(data),
+        ["shopping"],
       );
       toast(result.added ? `${value} agregado a la lista` : `${value} ya estaba en la lista`);
       return true;
@@ -127,6 +126,51 @@ export function ShoppingView(props: {
       return false;
     }
   }
+
+  async function removeProduct(id: number, name: string) {
+    const product = useAppStore.getState().data?.shopping.household.find((item) => item.id === id);
+    if (!product) return;
+    try {
+      await writeAppData(
+        () => removeHouseholdItem({ id }),
+        shoppingPatch((shopping) => ({ ...shopping, household: shopping.household.filter((item) => item.id !== id) })),
+        undefined, ["shopping"],
+      );
+      toast(`${name} quitado`, "ok", {
+        label: "Deshacer",
+        onClick: async () => {
+          try {
+            await writeAppData(
+              () => restoreHouseholdItem(product),
+              shoppingPatch((shopping) => ({
+                ...shopping,
+                household: shopping.household.some((item) => item.id === id) ? shopping.household : [...shopping.household, product],
+              })),
+              (data, restored) => ({
+                ...data,
+                shopping: {
+                  ...data.shopping,
+                  household: [...data.shopping.household.filter((item) =>
+                    item.id !== id && item.id !== restored.id && normalizeKey(item.name) !== normalizeKey(restored.name),
+                  ), restored],
+                },
+              }), ["shopping"],
+            );
+            toast(`${name} restaurado`);
+          } catch { toast("No se pudo restaurar el producto.", "error"); }
+        },
+      });
+    } catch { toast("No se pudo quitar el producto.", "error"); }
+  }
+
+  const matches = (name: string, recipes: string[]) =>
+    searchText(query).split(/\s+/).every((word) => searchText([name, ...recipes].join(" ")).includes(word));
+  const groups = state.list.groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => matches(item.name, item.recipes)
+      && (statusFilter === "all" || (statusFilter === "bought" ? item.checked : !item.checked))),
+  })).filter((group) => group.items.length > 0);
+  const atHome = state.list.atHome.filter((item) => matches(item.name, item.recipes));
 
   return (
     <>
@@ -189,13 +233,28 @@ export function ShoppingView(props: {
         Agregar producto
       </button>
 
+      <SearchField label="Buscar producto o receta" value={query}
+        onChange={(query) => useUiStore.getState().setView("/compras", { query })} />
+      <div className="flex flex-wrap gap-2" aria-label="Estado de las compras">
+        {[["all", `Todos (${total})`], ["pending", `Pendientes (${pending})`], ["bought", `Comprados (${done})`]].map(([id, label]) => (
+          <button type="button" key={id} aria-pressed={statusFilter === id}
+            onClick={() => useUiStore.getState().setView("/compras", { filter: id })}
+            className={`h-11 rounded-full px-4 text-sm font-bold ${statusFilter === id ? "bg-ink text-white" : "glass"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {groups.length === 0 && (query || statusFilter !== "all") && (
+        <p className="px-2 text-sm text-muted">No hay productos que coincidan con la búsqueda y el estado elegido.</p>
+      )}
+
       {state.list.groups.length === 0 && state.list.atHome.length === 0 && (
         <p className="glass rounded-[24px] px-5 py-6 text-center text-muted">
           Tu lista está vacía. Agregá productos o elegí recetas en Semana para sumar sus ingredientes.
         </p>
       )}
 
-      {state.list.groups.map((g) => {
+      {groups.map((g) => {
         const left = g.items.filter((i) => !i.checked).length;
         return (
           <section key={g.section} aria-label={g.section} className="flex flex-col gap-2">
@@ -279,14 +338,7 @@ export function ShoppingView(props: {
                         type="button"
                         aria-label={`Quitar ${it.name}`}
                         disabled={manualId < 0}
-                        onClick={() => optimistic(
-                          (shopping) => ({
-                            ...shopping,
-                            household: shopping.household.filter((item) => item.id !== manualId),
-                          }),
-                          () => removeHouseholdItem({ id: manualId }),
-                          `${it.name} quitado`,
-                        )}
+                        onClick={() => void removeProduct(manualId, it.name)}
                         className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted"
                       >
                         <CloseIcon className="size-4" />
@@ -300,17 +352,21 @@ export function ShoppingView(props: {
         );
       })}
 
-      {state.list.atHome.length > 0 && (
-        <section className="flex flex-col gap-2" aria-label="Ya tenés en casa">
-          <div className="flex items-center justify-between px-1.5">
-            <h2 className="flex items-center gap-2 text-base font-extrabold">
+      {atHome.length > 0 && (
+        <details open={Boolean(query) || pantryOpen} className="flex flex-col gap-2" aria-label="Ya tenés en casa">
+          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-1.5"
+            onClick={(event) => {
+              event.preventDefault();
+              useUiStore.getState().setView("/compras", { pantryOpen: !pantryOpen });
+            }}>
+            <span className="flex items-center gap-2 text-base font-extrabold">
               <HomeIcon className="size-4 text-green-800" strokeWidth={2.2} />
-              Ya tenés en casa
-            </h2>
-            <span className="text-xs font-semibold text-muted">No se compran</span>
-          </div>
+              Ya tenés en casa ({atHome.length})
+            </span>
+            <ChevronDownIcon className={`size-4 ${pantryOpen || query ? "rotate-180" : ""}`} />
+          </summary>
           <div className="rounded-[24px] border border-dashed border-green-800/30 bg-green-200/55 px-2 py-1.5">
-            {state.list.atHome.map((p, idx) => (
+            {atHome.map((p, idx) => (
               <div key={p.key} className={`flex min-h-[52px] items-center gap-2.5 py-1 pl-2 pr-1 ${idx ? "border-t border-green-800/10" : ""}`}>
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-sm font-bold">{p.name}{p.amount && <span className="ml-2 text-xs font-medium text-muted">{p.amount}</span>}</span>
@@ -330,7 +386,7 @@ export function ShoppingView(props: {
               </div>
             ))}
           </div>
-        </section>
+        </details>
       )}
 
       <Sheet open={addingSection !== null} onClose={() => setAddingSection(null)} label="Agregar producto">
@@ -391,7 +447,17 @@ export function ShoppingView(props: {
         onSection={(name, section) => {
           setEditing(null);
           buzz();
-          plain(() => setIngredientSection({ name, section }), `${name} → ${section}`);
+          void writeAppData(
+            () => setIngredientSection({ name, section }),
+            (data) => ({
+              ...data,
+              recipes: data.recipes.map((recipe) => ({
+                ...recipe,
+                ings: recipe.ings.map((ingredient) => normalizeKey(ingredient.name) === normalizeKey(name)
+                  ? { ...ingredient, section } : ingredient),
+              })),
+            }), undefined, ["core"],
+          ).then(() => toast(`${name} → ${section}`), () => toast("No se pudo cambiar la sección.", "error"));
         }}
       />
     </>
@@ -512,7 +578,10 @@ function OrderSheet({ open, onClose, initial }: { open: boolean; onClose: () => 
         onClick={() =>
           startTransition(async () => {
             try {
-              await writeAppData(() => saveStoreOrder({ sections: order }));
+              await writeAppData(
+                () => saveStoreOrder({ sections: order }),
+                (data) => ({ ...data, shopping: { ...data.shopping, order } }), undefined, ["shopping"],
+              );
               toast("Recorrido guardado");
               onClose();
             } catch {

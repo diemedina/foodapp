@@ -26,7 +26,22 @@ export function DeleteRecipeButton({ id }: { id: number }) {
         }
         startTransition(async () => {
           try {
-            await writeAppData(() => deleteRecipe({ id }));
+            await writeAppData(
+              () => deleteRecipe({ id }),
+              (data) => ({
+                ...data,
+                recipes: data.recipes.filter((recipe) => recipe.id !== id),
+                plans: Object.fromEntries(Object.entries(data.plans).map(([week, plan]) => [
+                  week, Object.fromEntries(Object.entries(plan).filter(([, slot]) => slot.recipeId !== id)),
+                ])),
+                templates: data.templates.map((template) => ({
+                  ...template,
+                  plan: Object.fromEntries(Object.entries(template.plan).filter(([, slot]) => slot.recipeId !== id)),
+                })),
+                usage: Object.fromEntries(Object.entries(data.usage).filter(([recipeId]) => Number(recipeId) !== id)),
+              }),
+              undefined, ["core", "planning"],
+            );
             router.push("/recetas?eliminada=1");
           } catch {
             toast("No se pudo eliminar.", "error");

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useUiStore } from "@/lib/ui-store";
 import { BagIcon, BookIcon, CalendarIcon, HomeIcon } from "./icons";
 
 const ITEMS = [
@@ -13,6 +14,7 @@ const ITEMS = [
 
 export function BottomNav() {
   const pathname = usePathname();
+  const views = useUiStore((state) => state.views);
   return (
     <nav
       aria-label="Navegación principal"
@@ -21,10 +23,16 @@ export function BottomNav() {
     >
       {ITEMS.map(({ href, label, Icon, match }) => {
         const active = match(pathname);
+        const view = views[href];
+        const params = new URLSearchParams();
+        if (view?.week !== undefined) params.set("w", String(view.week));
+        if (href === "/recetas" && view?.filter && view.filter !== "all") params.set("comida", view.filter);
+        if (href === "/recetas" && view?.favoritesOnly) params.set("favoritas", "1");
+        const destination = params.size ? `${href}?${params}` : href;
         return (
           <Link
             key={href}
-            href={href}
+            href={destination}
             aria-current={active ? "page" : undefined}
             className={`pressable flex h-14 flex-col items-center justify-center gap-[3px] rounded-[20px] text-[11px] ${
               active ? "bg-ink font-extrabold text-white shadow-[0_8px_18px_rgba(26,26,26,0.25)]" : "font-semibold text-subtle"

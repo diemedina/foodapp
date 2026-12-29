@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useOptimistic, useState } from "react";
+import { useUiStore } from "@/lib/ui-store";
+import { useMemo, useState } from "react";
 import { BagIcon, CalendarIcon, ChevronRightIcon, ClockIcon, MealIcon, PlusIcon, SwapIcon } from "@/components/icons";
 import { PickerSheet, type PickTarget } from "@/components/picker-sheet";
 import { MEAL_IDS, MEALS, MOMENT, mealOf, slotKey } from "@/lib/meals";
@@ -20,11 +21,13 @@ export function TodayView(props: {
   nextPlanned: number;
   nextRange: string;
   thisPlanned: number;
-  pending: number;
+  pending: number | null;
 }) {
   const { todayIndex, nowMeal, recipes } = props;
-  const [plan, updatePlan] = useOptimistic(props.plan, (current, update: (plan: PlanMap) => PlanMap) => update(current));
-  const [chosen, setChosen] = useState<MealId | null>(null);
+  const plan = props.plan;
+  const preference = useUiStore((state) => state.views["/"]?.filter);
+  const chosen = MEAL_IDS.includes(preference as MealId) ? preference as MealId : null;
+  const setChosen = (meal: MealId | null) => useUiStore.getState().setView("/", { filter: meal ?? "now" });
   const [pick, setPick] = useState<PickTarget>(null);
   const recipesById = useMemo(() => new Map(recipes.map((r) => [r.id, r])), [recipes]);
 
@@ -232,7 +235,7 @@ export function TodayView(props: {
           <span className="flex flex-col">
             <span className="text-xs text-muted">Por comprar</span>
             <strong className="text-xl">
-              {props.pending}
+              {props.pending ?? "…"}
               <span className="text-[13px] font-medium text-muted"> productos</span>
             </strong>
           </span>
@@ -245,7 +248,6 @@ export function TodayView(props: {
         weekStart={props.weekStart}
         currentWeekStart={props.weekStart}
         plan={plan}
-        updatePlan={updatePlan}
         recipes={recipes}
         usage={props.usage}
       />

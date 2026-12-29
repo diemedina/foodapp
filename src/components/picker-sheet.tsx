@@ -1,11 +1,15 @@
 "use client";
 
-import { useMemo, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { addDays, dayOfMonth } from "@/lib/dates";
 import { DAY_SHORT, DAYS, mealOf, slotKey } from "@/lib/meals";
 import { lastUseBadge, leftoverCandidates, rankRecipesForSlot } from "@/lib/planning";
 import type { MealId, PlanMap, Recipe, Usage } from "@/lib/types";
-import { writeAppData } from "@/lib/app-store";
+import { syncAppData, useAppStore } from "@/lib/app-store";
+import { writePlan } from "@/lib/plan-store";
+import { recipeMatches } from "@/lib/search";
+import { useUiStore } from "@/lib/ui-store";
+import { SearchField } from "./search-field";
 import { clearSlot, moveSlot, setSlot } from "@/server/actions";
 import { CheckCircle } from "./check-circle";
 import { HistoryIcon, LeftoverIcon, StarIcon } from "./icons";
@@ -27,7 +31,6 @@ export function PickerSheet({
   weekStart,
   currentWeekStart,
   plan,
-  updatePlan,
   recipes,
   usage,
 }: {
@@ -37,12 +40,19 @@ export function PickerSheet({
   weekStart: string;
   currentWeekStart: string;
   plan: PlanMap;
-  updatePlan: (update: (plan: PlanMap) => PlanMap) => void;
   recipes: Recipe[];
   usage: Usage;
 }) {
   const toast = useToast();
   const [pending, startTransition] = useTransition();
+  const [query, setQuery] = useState("");
+  const [quickFilter, setQuickFilter] = useState("all");
+  const favorites = useUiStore((state) => state.favorites);
+  const planningReady = useAppStore((state) => state.ready.includes("planning"));
+  const planningError = useAppStore((state) => state.errors.planning);
+  useEffect(() => {
+    if (target) void syncAppData(false, ["planning"]);
+  }, [target]);
   const recipesById = useMemo(() => new Map(recipes.map((r) => [r.id, r])), [recipes]);
 
   if (!target) return null;
@@ -52,15 +62,24 @@ export function PickerSheet({
   const key = slotKey(day, meal);
   const current = plan[key];
   const currentRecipe = current ? recipesById.get(current.recipeId) : undefined;
-  const ranked = rankRecipesForSlot({ recipes, meal, plan, exceptKey: key, usage, weekStart });
+  const historyFor = (id: number) => (usage[id] ?? []).filter((week) => week <= currentWeekStart);
+  const ranked = rankRecipesForSlot({ recipes, meal, plan, exceptKey: key, usage, weekStart })
+    .filter(({ recipe }) => recipeMatches(recipe, query))
+    .filter(({ recipe }) => {
+      if (quickFilter === "favorites") return favorites.includes(recipe.id);
+      if (quickFilter === "frequent") return historyFor(recipe.id).length >= 2;
+      if (quickFilter === "recent") return historyFor(recipe.id).some((week) => week >= addDays(currentWeekStart, -28));
+      return true;
+    });
+  if (quickFilter === "frequent") ranked.sort((a, b) => historyFor(b.recipe.id).length - historyFor(a.recipe.id).length);
+  if (quickFilter === "recent") ranked.sort((a, b) => (historyFor(b.recipe.id)[0] ?? "").localeCompare(historyFor(a.recipe.id)[0] ?? ""));
   const leftovers = leftoverCandidates(plan, day, meal, recipesById);
 
-  const run = (update: (plan: PlanMap) => PlanMap, fn: () => Promise<unknown>, message: string) => {
+  const run = (update: (plan: PlanMap) => PlanMap, fn: () => Promise<{ plan: PlanMap }>, message: string) => {
     onClose();
     startTransition(async () => {
-      updatePlan(update);
       try {
-        await writeAppData(fn);
+        await writePlan(weekStart, update, fn);
         toast(message);
       } catch (e) {
         toast(e instanceof Error ? e.message : "No se pudo guardar.", "error");
@@ -171,10 +190,28 @@ export function PickerSheet({
         </section>
       )}
 
+      <SearchField value={query} onChange={setQuery} label="Buscar receta o ingrediente" />
+      <div className="flex flex-wrap gap-2" aria-label="Accesos rápidos">
+        {[["all", "Todas"], ["favorites", "Favoritas"], ["frequent", "Frecuentes"], ["recent", "Recientes"]].map(([id, name]) => (
+          <button key={id} type="button" aria-pressed={quickFilter === id}
+            disabled={!planningReady && (id === "frequent" || id === "recent")}
+            onClick={() => setQuickFilter(id)}
+            className={`h-11 rounded-full px-4 text-sm font-semibold disabled:opacity-50 ${quickFilter === id ? "bg-ink text-white" : "bg-white/80"}`}>
+            {name}
+          </button>
+        ))}
+      </div>
+      {!planningReady && (
+        <div role="status" className="text-sm text-muted">
+          {planningError ? "No se pudo cargar el historial." : "Cargando historial…"}
+          {planningError && <button type="button" className="min-h-11 px-2 underline"
+            onClick={() => void syncAppData(true, ["planning"])}>Reintentar</button>}
+        </div>
+      )}
       <section className="flex flex-col gap-2" role="radiogroup" aria-label="Recetas">
         <span className="px-0.5 text-[13px] font-bold">Elegir receta</span>
         {ranked.length === 0 && (
-          <p className="px-1 py-3 text-muted">No hay recetas para esta comida. Creá una en Recetas.</p>
+          <p className="px-1 py-3 text-muted">No hay recetas que coincidan. Probá otra búsqueda o filtro.</p>
         )}
         {ranked.map(({ recipe, suggested }) => {
           const on = Boolean(current && !current.leftover && current.recipeId === recipe.id);
@@ -202,7 +239,7 @@ export function PickerSheet({
               <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
                 <span className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[15px] font-bold">{recipe.name}</span>
-                  {suggested && (
+                  {planningReady && suggested && (
                     <span className="flex items-center gap-1 rounded-full bg-ink px-2 py-0.5 text-[10px] font-extrabold text-white">
                       <StarIcon className="size-2.5 fill-orange text-orange" />
                       Sugerida
@@ -210,12 +247,12 @@ export function PickerSheet({
                   )}
                 </span>
                 <span className="truncate text-xs text-muted">{recipe.ings.map((i) => i.name).join(", ")}</span>
-                <span
+                {planningReady && <span
                   className={`mt-0.5 flex items-center gap-1 self-start rounded-full px-2 py-0.5 text-[11px] font-bold ${TONE[badge.tone]}`}
                 >
                   <HistoryIcon className="size-3" />
                   {badge.text}
-                </span>
+                </span>}
               </span>
               <CheckCircle checked={on} dark />
             </button>

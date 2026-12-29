@@ -9,6 +9,7 @@ import { mealOf, mealsText } from "@/lib/meals";
 import { fmtAmount } from "@/lib/units";
 import { getRecipe } from "@/server/queries";
 import { DeleteRecipeButton } from "./delete-button";
+import { RecipeFavorite } from "@/components/recipe-favorite";
 import { RecipeUsage } from "./recipe-usage";
 
 async function RecipeContent(props: { params: PageProps<"/recetas/[id]">["params"]; searchParams: PageProps<"/recetas/[id]">["searchParams"] }) {
@@ -72,6 +73,7 @@ async function RecipeContent(props: { params: PageProps<"/recetas/[id]">["params
       </section>
 
       <div className="flex gap-2.5">
+        <RecipeFavorite id={recipe.id} name={recipe.name} />
         <DeleteRecipeButton id={recipe.id} />
         <Link
           href={`/recetas/${recipe.id}/editar`}

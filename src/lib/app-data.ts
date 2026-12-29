@@ -26,3 +26,12 @@ export function shoppingListFor(data: AppData, week: string) {
     manualItems: data.shopping.household,
   });
 }
+
+/** Mantiene plan e historial compartidos con la misma confirmación del servidor. */
+export function replacePlan(data: AppData, weekStart: string, plan: PlanMap): AppData {
+  const usage = Object.fromEntries(Object.entries(data.usage).map(([id, weeks]) => [id, weeks.filter((week) => week !== weekStart)]));
+  for (const slot of Object.values(plan)) {
+    if (!slot.leftover) usage[slot.recipeId] = [...new Set([weekStart, ...(usage[slot.recipeId] ?? [])])].sort().reverse();
+  }
+  return { ...data, plans: { ...data.plans, [weekStart]: plan }, usage };
+}

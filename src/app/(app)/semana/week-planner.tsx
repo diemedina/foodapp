@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useOptimistic, useState, useTransition } from "react";
+import { useId, useMemo, useState, useTransition } from "react";
 import { ChevronRightIcon, CloseIcon, MealIcon, PlusIcon, SparkleIcon, StarIcon } from "@/components/icons";
 import { PickerSheet, type PickTarget } from "@/components/picker-sheet";
 import { Sheet } from "@/components/sheet";
@@ -10,7 +10,9 @@ import { addDays, dayOfMonth } from "@/lib/dates";
 import { DAY_SHORT, DAYS, MEALS, slotKey } from "@/lib/meals";
 import { autofillPlan, leftoverLinks, plannedCount } from "@/lib/planning";
 import type { PlanMap, Recipe, Template, Usage } from "@/lib/types";
-import { writeAppData } from "@/lib/app-store";
+import { writeAppData, useAppStore, syncAppData } from "@/lib/app-store";
+import { writePlan } from "@/lib/plan-store";
+import { useUiStore } from "@/lib/ui-store";
 import { applyTemplate, autofillWeek, clearWeek, copyWeek, deleteTemplate, saveTemplate } from "@/server/actions";
 
 export function WeekPlanner(props: {
@@ -19,6 +21,7 @@ export function WeekPlanner(props: {
   currentWeekStart: string;
   todayIndex: number;
   initialDay: number;
+  explicitDay: boolean;
   ranges: string[];
   plan: PlanMap;
   currentPlan: PlanMap | null;
@@ -27,9 +30,16 @@ export function WeekPlanner(props: {
   templates: Template[];
 }) {
   const { offset, weekStart, recipes } = props;
-  const [plan, updatePlan] = useOptimistic(props.plan, (current, update: (plan: PlanMap) => PlanMap) => update(current));
+  const plan = props.plan;
   const toast = useToast();
-  const [day, setDay] = useState(props.initialDay);
+  const savedDay = useUiStore((state) => state.views[`/semana/${weekStart}`]?.day);
+  const [chosenDay, setChosenDay] = useState<number | null>(null);
+  const day = chosenDay ?? (props.explicitDay ? props.initialDay : savedDay ?? props.initialDay);
+  const setDay = (day: number) => {
+    setChosenDay(day);
+    useUiStore.getState().setView(`/semana/${weekStart}`, { day });
+  };
+  const planningReady = useAppStore((state) => state.ready.includes("planning"));
   const [pick, setPick] = useState<PickTarget>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -40,11 +50,10 @@ export function WeekPlanner(props: {
   const dayDone = MEALS.filter((m) => plan[slotKey(day, m.id)]).length;
   const target = offset === 0 ? "esta semana" : "la semana que viene";
 
-  const run = (fn: () => Promise<unknown>, message: (r: unknown) => string, update?: (plan: PlanMap) => PlanMap) =>
+  const run = (fn: () => Promise<{ plan: PlanMap }>, message: (r: unknown) => string, update?: (plan: PlanMap) => PlanMap) =>
     startTransition(async () => {
       try {
-        if (update) updatePlan(update);
-        const res = await writeAppData(fn);
+        const res = await writePlan(weekStart, update ?? ((plan) => plan), fn);
         toast(message(res));
       } catch (e) {
         toast(e instanceof Error ? e.message : "No se pudo guardar.", "error");
@@ -177,7 +186,7 @@ export function WeekPlanner(props: {
       <div className="flex flex-col gap-2.5">
         <button
           type="button"
-          disabled={pending}
+          disabled={pending || !planningReady}
           onClick={() =>
             run(
               () => autofillWeek({ weekStart }),
@@ -244,7 +253,6 @@ export function WeekPlanner(props: {
         weekStart={weekStart}
         currentWeekStart={props.currentWeekStart}
         plan={plan}
-        updatePlan={updatePlan}
         recipes={recipes}
         usage={props.usage}
       />
@@ -266,6 +274,19 @@ export function WeekPlanner(props: {
         }}
       />
     </>
+  );
+}
+
+function PlanningStatus() {
+  const ready = useAppStore((state) => state.ready.includes("planning"));
+  const error = useAppStore((state) => state.errors.planning);
+  if (ready) return null;
+  return (
+    <div role="status" className="text-sm text-muted">
+      <p>{error ? "No se pudieron actualizar los planes." : "Cargando planes e historial…"}</p>
+      {error && <button type="button" onClick={() => void syncAppData(true, ["planning"])}
+        className="min-h-11 px-2 font-bold underline">Reintentar</button>}
+    </div>
   );
 }
 
@@ -291,6 +312,7 @@ function TemplatesSheet({
   const [error, setError] = useState("");
   const [pending, startTransition] = useTransition();
   const inputId = useId();
+  const planningReady = useAppStore((state) => state.ready.includes("planning"));
 
   return (
     <Sheet open={open} onClose={onClose} label="Planes favoritos">
@@ -305,7 +327,10 @@ function TemplatesSheet({
           if (!name.trim()) return setError("Poné un nombre para el plan.");
           startTransition(async () => {
             try {
-              await writeAppData(() => saveTemplate({ name, weekStart }));
+              await writeAppData(
+                () => saveTemplate({ name, weekStart }), undefined,
+                (data, template) => ({ ...data, templates: [template, ...data.templates] }), ["planning"],
+              );
               toast(`Guardamos "${name.trim()}"`);
               setName("");
               setError("");
@@ -329,7 +354,7 @@ function TemplatesSheet({
             placeholder="Ej: Semana liviana"
             className="h-12 min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-4 text-[15px]"
           />
-          <button type="submit" disabled={pending} className="h-12 shrink-0 rounded-full bg-ink px-4 text-sm font-bold text-white">
+          <button type="submit" disabled={pending || !planningReady} className="h-12 shrink-0 rounded-full bg-ink px-4 text-sm font-bold text-white">
             Guardar
           </button>
         </div>
@@ -339,8 +364,9 @@ function TemplatesSheet({
           </span>
         )}
       </form>
+      <PlanningStatus />
       <div className="flex flex-col gap-2">
-        {templates.length === 0 && <p className="px-1 py-2 text-muted">Todavía no guardaste planes.</p>}
+        {planningReady && templates.length === 0 && <p className="px-1 py-2 text-muted">Todavía no guardaste planes.</p>}
         {templates.map((t) => {
           const ids = [...new Set(Object.values(t.plan).map((s) => s.recipeId))].filter((id) => recipesById.has(id));
           return (
@@ -356,8 +382,14 @@ function TemplatesSheet({
                   disabled={pending}
                   onClick={() =>
                     startTransition(async () => {
-                      await writeAppData(() => deleteTemplate({ templateId: t.id }));
-                      toast("Plan borrado");
+                      try {
+                        await writeAppData(
+                          () => deleteTemplate({ templateId: t.id }),
+                          (data) => ({ ...data, templates: data.templates.filter((template) => template.id !== t.id) }),
+                          undefined, ["planning"],
+                        );
+                        toast("Plan borrado");
+                      } catch { toast("No se pudo borrar el plan.", "error"); }
                     })
                   }
                   className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted"

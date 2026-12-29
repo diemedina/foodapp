@@ -6,6 +6,7 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   if (pathname.startsWith("/acceso")) return NextResponse.next();
   if (isValidToken(request.cookies.get(ACCESS_COOKIE)?.value)) return NextResponse.next();
+  if (pathname.startsWith("/api/")) return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   const url = new URL("/acceso", request.url);
   return NextResponse.redirect(url);
 }

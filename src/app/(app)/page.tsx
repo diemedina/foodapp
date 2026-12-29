@@ -12,7 +12,8 @@ import { TodayView } from "./today-view";
 
 function TodayContent() {
   const data = useAppStore((state) => state.data);
-  if (!data) return <AppDataFallback><TodaySkeleton /></AppDataFallback>;
+  const ready = useAppStore((state) => state.ready);
+  if (!data || !ready.includes("core")) return <AppDataFallback><TodaySkeleton /></AppDataFallback>;
 
   const now = new Date();
   const today = todayISO(now, data.timeZone);
@@ -36,7 +37,7 @@ function TodayContent() {
       nextPlanned={plannedCount(data.plans[nextWeekStart])}
       nextRange={rangeText(nextWeekStart)}
       thisPlanned={plannedCount(plan)}
-      pending={shopping.pending}
+      pending={ready.includes("shopping") ? shopping.pending : null}
     />
   );
 }

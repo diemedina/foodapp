@@ -31,11 +31,11 @@ import {
   sectionCategory,
   sectionFromCategory,
 } from "@/lib/sections";
-import type { MealId } from "@/lib/types";
+import type { MealId, Recipe } from "@/lib/types";
 import { guessSection } from "@/lib/categorize";
 import { capitalize, normalizeKey, parseIngredientLine } from "@/lib/units";
 import { ACCESS_COOKIE, ACCESS_MAX_AGE, assertAccess, expectedToken, tokenForCode } from "./auth";
-import { findSlot, getPlan, getRecipes, getStoreOrder, getUsage, getWeekPlanId } from "./queries";
+import { findSlot, getPlan, getRecipe, getRecipes, getStoreOrder, getUsage, getWeekPlanId } from "./queries";
 
 // ---------- Validación ----------
 
@@ -102,16 +102,18 @@ export async function setSlot(input: {
       target: [planSlots.weekPlanId, planSlots.day, planSlots.meal],
       set: { recipeId: data.recipeId, isLeftover: data.leftover ?? false },
     });
+  return { plan: await getPlan(data.weekStart) };
 }
 
 export async function clearSlot(input: { weekStart: string; day: number; meal: MealId }) {
   await assertAccess();
   const data = z.object({ weekStart: weekStartSchema, day: daySchema, meal: mealSchema }).parse(input);
   const weekPlanId = await getWeekPlanId(data.weekStart);
-  if (!weekPlanId) return;
+  if (!weekPlanId) return { plan: {} };
   await getDb()
     .delete(planSlots)
     .where(and(eq(planSlots.weekPlanId, weekPlanId), eq(planSlots.day, data.day), eq(planSlots.meal, data.meal)));
+  return { plan: await getPlan(data.weekStart) };
 }
 
 /** Mueve una comida a otro día; si ese día ya tiene esa comida, se intercambian. */
@@ -120,12 +122,12 @@ export async function moveSlot(input: { weekStart: string; day: number; meal: Me
   const data = z
     .object({ weekStart: weekStartSchema, day: daySchema, meal: mealSchema, toDay: daySchema })
     .parse(input);
-  if (data.day === data.toDay) return { swapped: false };
+  if (data.day === data.toDay) return { swapped: false, plan: await getPlan(data.weekStart) };
   const db = getDb();
   const weekPlanId = await getWeekPlanId(data.weekStart);
-  if (!weekPlanId) return { swapped: false };
+  if (!weekPlanId) return { swapped: false, plan: {} };
   const a = await findSlot(weekPlanId, data.day, data.meal);
-  if (!a) return { swapped: false };
+  if (!a) return { swapped: false, plan: await getPlan(data.weekStart) };
   const b = await findSlot(weekPlanId, data.toDay, data.meal);
   const rows = [{ weekPlanId, day: data.toDay, meal: data.meal, recipeId: a.recipeId, isLeftover: a.isLeftover }];
   if (b) rows.push({ weekPlanId, day: data.day, meal: data.meal, recipeId: b.recipeId, isLeftover: b.isLeftover });
@@ -133,7 +135,7 @@ export async function moveSlot(input: { weekStart: string; day: number; meal: Me
     await tx.delete(planSlots).where(inArray(planSlots.id, b ? [a.id, b.id] : [a.id]));
     await tx.insert(planSlots).values(rows);
   });
-  return { swapped: Boolean(b) };
+  return { swapped: Boolean(b), plan: await getPlan(data.weekStart) };
 }
 
 export async function autofillWeek(input: { weekStart: string }) {
@@ -148,7 +150,7 @@ export async function autofillWeek(input: { weekStart: string }) {
       .values(added.map((a) => ({ weekPlanId, day: a.day, meal: a.meal, recipeId: a.recipeId, isLeftover: false })))
       .onConflictDoNothing();
   }
-  return { added: added.length };
+  return { added: added.length, plan: await getPlan(weekStart) };
 }
 
 export async function clearWeek(input: { weekStart: string }) {
@@ -156,6 +158,7 @@ export async function clearWeek(input: { weekStart: string }) {
   const { weekStart } = z.object({ weekStart: weekStartSchema }).parse(input);
   const weekPlanId = await getWeekPlanId(weekStart);
   if (weekPlanId) await getDb().delete(planSlots).where(eq(planSlots.weekPlanId, weekPlanId));
+  return { plan: await getPlan(weekStart) };
 }
 
 async function replaceWeek(weekStart: string, slots: { day: number; meal: string; recipeId: number; isLeftover: boolean }[]) {
@@ -175,6 +178,7 @@ export async function copyWeek(input: { fromWeekStart: string; toWeekStart: stri
     data.toWeekStart,
     Object.entries(plan).map(([key, s]) => ({ ...parseSlotKey(key), recipeId: s.recipeId, isLeftover: s.leftover })),
   );
+  return { plan: await getPlan(data.toWeekStart) };
 }
 
 // ---------- Planes favoritos ----------
@@ -190,6 +194,7 @@ export async function saveTemplate(input: { name: string; weekStart: string }) {
   await db.insert(templateSlots).values(
     entries.map(([key, s]) => ({ templateId: tpl.id, ...parseSlotKey(key), recipeId: s.recipeId, isLeftover: s.leftover })),
   );
+  return { id: tpl.id, name: data.name, plan };
 }
 
 export async function applyTemplate(input: { templateId: number; weekStart: string }) {
@@ -200,6 +205,7 @@ export async function applyTemplate(input: { templateId: number; weekStart: stri
     data.weekStart,
     slots.map((s) => ({ day: s.day, meal: s.meal, recipeId: s.recipeId, isLeftover: s.isLeftover })),
   );
+  return { plan: await getPlan(data.weekStart) };
 }
 
 export async function deleteTemplate(input: { templateId: number }) {
@@ -210,7 +216,7 @@ export async function deleteTemplate(input: { templateId: number }) {
 
 // ---------- Recetas ----------
 
-export type RecipeFormState = { error?: string; location?: string };
+export type RecipeFormState = { error?: string; location?: string; recipe?: Recipe };
 
 const recipeFormSchema = z.object({
   id: z.coerce.number().int().positive().optional(),
@@ -274,7 +280,7 @@ export async function saveRecipe(_prev: RecipeFormState, formData: FormData): Pr
   );
   revalidatePath(`/recetas/${recipeId}`);
   revalidatePath(`/recetas/${recipeId}/editar`);
-  return { location: `/recetas/${recipeId}?guardada=${id ? "editada" : "nueva"}` };
+  return { location: `/recetas/${recipeId}?guardada=${id ? "editada" : "nueva"}`, recipe: (await getRecipe(recipeId)) ?? undefined };
 }
 
 export async function deleteRecipe(input: { id: number }) {
@@ -359,6 +365,10 @@ export async function setIngredientSection(input: { name: string; section: strin
 
 const legacyHouseholdCategorySchema = z.enum(["Limpieza", "Higiene", "Hogar", "Otros"]);
 
+const householdColumns = {
+  id: householdItems.id, name: householdItems.name, category: householdItems.category, checked: householdItems.checked,
+};
+
 export async function addHouseholdItem(input: { name: string; category: string }) {
   await assertAccess();
   const data = z.object({
@@ -372,21 +382,15 @@ export async function addHouseholdItem(input: { name: string; category: string }
     legacyHouseholdCategorySchema.parse(data.category);
   }
   const db = getDb();
-  const columns = {
-    id: householdItems.id,
-    name: householdItems.name,
-    category: householdItems.category,
-    checked: householdItems.checked,
-  };
   return db.transaction(async (tx) => {
     // Serializa las altas para que dos dispositivos no agreguen el mismo producto.
     await tx.execute(sql`select pg_advisory_xact_lock(461147)`);
-    const items = await tx.select(columns).from(householdItems);
+    const items = await tx.select(householdColumns).from(householdItems);
     const existing = items.find((item) => normalizeKey(item.name) === normalizeKey(data.name));
     if (existing) return { added: false, item: existing };
     const [item] = await tx.insert(householdItems)
       .values({ name: capitalize(data.name), category: data.category })
-      .returning(columns);
+      .returning(householdColumns);
     return { added: true, item };
   });
 }
@@ -419,6 +423,24 @@ export async function removeHouseholdItem(input: { id: number }) {
   await assertAccess();
   const { id } = z.object({ id: idSchema }).parse(input);
   await getDb().delete(householdItems).where(eq(householdItems.id, id));
+}
+
+export async function restoreHouseholdItem(input: { id: number; name: string; category: string; checked: boolean }) {
+  await assertAccess();
+  const data = z.object({
+    id: idSchema, name: z.string().trim().min(1).max(80),
+    category: z.string().min(1).max(68), checked: z.boolean(),
+  }).parse(input);
+  const categories = [...(await getStoreOrder()).map(sectionCategory), ...legacyHouseholdCategorySchema.options, HOUSEHOLD_AT_HOME_CATEGORY];
+  if (!categories.includes(data.category)) throw new Error("Sección desconocida.");
+  return getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(461147)`);
+    const items = await tx.select(householdColumns).from(householdItems);
+    const existing = items.find((item) => item.id === data.id || normalizeKey(item.name) === normalizeKey(data.name));
+    if (existing) return existing;
+    const [restored] = await tx.insert(householdItems).values(data).returning(householdColumns);
+    return restored;
+  });
 }
 
 export async function saveStoreOrder(input: { sections: string[] }) {

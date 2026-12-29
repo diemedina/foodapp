@@ -16,7 +16,18 @@ export function RecipeForm({
 }) {
   const router = useRouter();
   const [state, action, pending] = useActionState<RecipeFormState, FormData>(async (previous, formData) => {
-    const result = await writeAppData(() => saveRecipe(previous, formData));
+    const result = await writeAppData(
+      () => saveRecipe(previous, formData), undefined,
+      (data, result) => {
+        const recipe = result.recipe;
+        return recipe ? {
+          ...data,
+          recipes: [...data.recipes.filter((existing) => existing.id !== recipe.id), recipe]
+            .sort((a, b) => a.name.localeCompare(b.name, "es")),
+        } : data;
+      },
+      ["core"],
+    );
     if (result.location) router.push(result.location);
     return result;
   }, {});

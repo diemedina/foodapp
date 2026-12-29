@@ -1,6 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { SearchField } from "@/components/search-field";
+import { RecipeFavorite } from "@/components/recipe-favorite";
+import { useUiStore } from "@/lib/ui-store";
+import { recipeMatches } from "@/lib/search";
 import { useSearchParams } from "next/navigation";
 import { AppDataFallback } from "@/components/app-data";
 import { useAppStore } from "@/lib/app-store";
@@ -14,15 +18,22 @@ import { isMealId, MEALS, mealOf, mealsText } from "@/lib/meals";
 function RecipesContent() {
   const params = useSearchParams();
   const data = useAppStore((state) => state.data);
-  if (!data) return <AppDataFallback><GridSkeleton /></AppDataFallback>;
+  const ready = useAppStore((state) => state.ready);
+  const query = useUiStore((state) => state.views["/recetas"]?.query ?? "");
+  const savedFilter = useUiStore((state) => state.views["/recetas"]?.filter);
+  const favorites = useUiStore((state) => state.favorites);
+  const savedFavoritesOnly = useUiStore((state) => state.views["/recetas"]?.favoritesOnly ?? false);
+  if (!data || !ready.includes("core")) return <AppDataFallback><GridSkeleton /></AppDataFallback>;
 
-  const meal = params.get("comida");
+  const meal = params.get("comida") ?? savedFilter;
   const filter = isMealId(meal) ? meal : null;
   const { recipes } = data;
   const plan = data.plans[data.weeks[0]];
   const uses = new Map<number, number>();
   for (const s of Object.values(plan)) uses.set(s.recipeId, (uses.get(s.recipeId) ?? 0) + 1);
-  const visible = recipes.filter((r) => !filter || r.meals.includes(filter));
+  const onlyFavorites = params.has("favoritas") ? params.get("favoritas") === "1" : savedFavoritesOnly;
+  const visible = recipes.filter((r) => (!filter || r.meals.includes(filter))
+    && recipeMatches(r, query) && (!onlyFavorites || favorites.includes(r.id)));
 
   return (
     <>
@@ -48,7 +59,12 @@ function RecipesContent() {
             <button
               key={f.name}
               type="button"
-              onClick={() => window.history.replaceState(null, "", f.id ? `/recetas?comida=${f.id}` : "/recetas")}
+              onClick={() => {
+                useUiStore.getState().setView("/recetas", { filter: f.id ?? "all" });
+                const next = new URLSearchParams(params.toString());
+                if (f.id) next.set("comida", f.id); else next.delete("comida");
+                window.history.replaceState(null, "", `/recetas?${next}`);
+              }}
               aria-pressed={on}
               className={`pressable flex h-11 shrink-0 items-center rounded-full px-[18px] text-sm font-semibold ${on ? "" : "glass"}`}
               style={on ? { background: f.bg, color: f.fg, border: `1px solid ${f.id ? f.fg : "#1A1A1A"}` } : undefined}
@@ -59,8 +75,21 @@ function RecipesContent() {
         })}
       </nav>
 
+      <SearchField label="Buscar receta o ingrediente" value={query}
+        onChange={(query) => useUiStore.getState().setView("/recetas", { query })} />
+      <button type="button" aria-pressed={onlyFavorites}
+        onClick={() => {
+          useUiStore.getState().setView("/recetas", { favoritesOnly: !onlyFavorites });
+          const next = new URLSearchParams(params.toString());
+          if (onlyFavorites) next.delete("favoritas"); else next.set("favoritas", "1");
+          window.history.replaceState(null, "", `/recetas?${next}`);
+        }}
+        className={`h-11 self-start rounded-full px-4 text-sm font-bold ${onlyFavorites ? "bg-ink text-white" : "glass"}`}>
+        Mis favoritas
+      </button>
+
       {visible.length === 0 ? (
-        <p className="glass rounded-[24px] p-6 text-center text-muted">No hay recetas para esta comida todavía.</p>
+        <p className="glass rounded-[24px] p-6 text-center text-muted">No hay recetas que coincidan con la búsqueda y los filtros.</p>
       ) : (
         <div className="grid grid-cols-2 gap-3">
           {visible.map((r) => {
@@ -68,11 +97,12 @@ function RecipesContent() {
             const m = mealOf(showMeal);
             const n = uses.get(r.id) ?? 0;
             return (
+              <div key={r.id} className="relative">
+              <div className="absolute left-3 top-3 z-10"><RecipeFavorite id={r.id} name={r.name} /></div>
               <Link
-                key={r.id}
                 href={`/recetas/${r.id}`}
                 aria-label={`${r.name}, ${mealsText(r.meals)}`}
-                className="glass pressable flex min-w-0 flex-col gap-2.5 rounded-[24px] p-2 pb-3.5"
+                className="glass pressable flex h-full min-w-0 flex-col gap-2.5 rounded-[24px] p-2 pb-3.5"
               >
                 <ViewTransition name={`recipe-art-${r.id}`} share="morph">
                   <span
@@ -92,6 +122,7 @@ function RecipesContent() {
                   </span>
                 </span>
               </Link>
+              </div>
             );
           })}
         </div>
